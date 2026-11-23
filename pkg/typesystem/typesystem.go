@@ -182,6 +182,11 @@ type TypeSystem struct {
 	schemaVersion           string
 	authorizationModelGraph *graph.AuthorizationModelGraph
 	authzWeightedGraph      *graph.WeightedAuthorizationModelGraph
+
+	// Built on the first PathExists call, so cached models that never serve a Check
+	// do not pay for it.
+	reachabilityOnce sync.Once
+	reachability     *reachIndex
 }
 
 func (t *TypeSystem) GetWeightedGraph() *graph.WeightedAuthorizationModelGraph {
@@ -748,38 +753,15 @@ func (t *TypeSystem) UsersetUseRecursiveResolver(objectType, relation, userType 
 // - the `user` type is a subject e.g. `user`, and there is a path from `user` to `objectType#relation`, or there is a path from `user:*` to `objectType#relation`
 // or
 // - the `user` type is a userset e.g. `group#member`, and there is a path from `group#member` to `objectType#relation`.
+//
+// It returns an error wrapping graph.ErrQueryingGraph if the user's type or userset, or
+// `objectType#relation`, is not in the model.
 func (t *TypeSystem) PathExists(user, relation, objectType string) (bool, error) {
+	t.reachabilityOnce.Do(func() {
+		t.reachability = newReachIndex(t.authorizationModelGraph)
+	})
 	userType, _, userRelation := tuple.ToUserParts(user)
-	isUserset := userRelation != ""
-	userTypeRelation := userType
-	if isUserset {
-		userTypeRelation = tuple.ToObjectRelationString(userType, userRelation)
-	}
-
-	// first check
-	fromLabel := userTypeRelation
-	toLabel := tuple.ToObjectRelationString(objectType, relation)
-	normalPathExists, err := t.authorizationModelGraph.PathExists(fromLabel, toLabel)
-	if err != nil {
-		return false, err
-	}
-	if normalPathExists {
-		return true, nil
-	}
-	// skip second check in case it's a userset, since a userset cannot have public wildcard
-	if isUserset {
-		return false, nil
-	}
-
-	// second check
-	fromLabel = tuple.TypedPublicWildcard(userType)
-	wildcardPathExists, err := t.authorizationModelGraph.PathExists(fromLabel, toLabel)
-	if err != nil {
-		// The only possible error is graph.ErrQueryingGraph, which means the wildcard node cannot
-		// be found. Given this, we are safe to conclude there is no path.
-		return false, nil
-	}
-	return wildcardPathExists, nil
+	return t.reachability.pathExists(userType, userRelation, objectType, relation)
 }
 
 // IsPubliclyAssignable checks if the provided objectType is part
