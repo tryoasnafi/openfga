@@ -962,3 +962,60 @@ func TestConsumeDispatch(t *testing.T) {
 		require.ErrorIs(t, err, ErrPanic)
 	})
 }
+
+func TestProcessDispatchSkipsUnreachableChildren(t *testing.T) {
+	t.Cleanup(func() {
+		goleak.VerifyNone(t)
+	})
+
+	t.Run("a child whose user type cannot reach its relation is not dispatched", func(t *testing.T) {
+		model := parser.MustTransformDSLToProto(`
+		model
+			schema 1.1
+		type user
+		type bot
+		type group
+			relations
+				define member: [user, bot]
+		type team
+			relations
+				define member: [bot]
+		type document
+			relations
+				define viewer: [group#member, team#member]`)
+		ts, err := typesystem.New(model)
+		require.NoError(t, err)
+		ctx := typesystem.ContextWithTypesystem(t.Context(), ts)
+
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		checker := NewLocalChecker()
+		defer checker.Close()
+		mockResolver := NewMockCheckResolver(ctrl)
+		checker.SetDelegate(mockResolver)
+
+		mockResolver.EXPECT().
+			ResolveCheck(gomock.Any(), gomock.Cond(func(req *ResolveCheckRequest) bool {
+				return req.GetTupleKey().GetObject() == "group:1"
+			})).
+			Times(1).
+			Return(&ResolveCheckResponse{Allowed: false}, nil)
+
+		req := &ResolveCheckRequest{
+			TupleKey:        tuple.NewTupleKey("document:1", "viewer", "user:maria"),
+			RequestMetadata: NewCheckRequestMetadata(),
+		}
+
+		dispatchChan := make(chan dispatchMsg, 2)
+		dispatchChan <- dispatchMsg{dispatchParams: &dispatchParams{parentReq: req, tk: tuple.NewTupleKey("group:1", "member", "user:maria")}}
+		dispatchChan <- dispatchMsg{dispatchParams: &dispatchParams{parentReq: req, tk: tuple.NewTupleKey("team:1", "member", "user:maria")}}
+		close(dispatchChan)
+
+		outcomes := helperReceivedOutcome(checker.processDispatches(ctx, 2, dispatchChan))
+
+		require.Len(t, outcomes, 1)
+		require.False(t, outcomes[0].resp.GetAllowed())
+		require.Equal(t, uint32(1), req.GetRequestMetadata().DispatchCounter.Load())
+	})
+}

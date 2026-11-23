@@ -853,6 +853,13 @@ func (c *LocalChecker) checkComputedUserset(_ context.Context, req *ResolveCheck
 			attribute.String("tuple_key", tuple.TupleKeyWithConditionToString(rewrittenTupleKey)),
 		))
 		defer span.End()
+
+		// ResolveCheck would return the same answer, but only after starting another span
+		// and recording the tuple in the cycle detection set.
+		if !canReach(ctx, rewrittenTupleKey) {
+			return &ResolveCheckResponse{Allowed: false}, nil
+		}
+
 		// No dispatch here, as we don't want to increase resolution depth.
 		return c.ResolveCheck(ctx, childRequest)
 	}

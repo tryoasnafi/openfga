@@ -2870,3 +2870,41 @@ func TestSelectedStrategySkipsPlannerOnDispatch(t *testing.T) {
 		require.True(t, resp.Allowed)
 	})
 }
+
+func TestCheckComputedUserset(t *testing.T) {
+	t.Run("a computed relation the user type cannot reach is denied without resolving it", func(t *testing.T) {
+		model := testutils.MustTransformDSLToProtoWithID(`
+			model
+				schema 1.1
+			type user
+			type bot
+			type document
+				relations
+					define editor: [bot]
+					define viewer: editor`)
+		ts, err := typesystem.New(model)
+		require.NoError(t, err)
+		ctx := typesystem.ContextWithTypesystem(t.Context(), ts)
+
+		const depthLimit = 1
+		checker := NewLocalChecker(WithMaxResolutionDepth(depthLimit))
+		defer checker.Close()
+
+		requestAtDepthLimit := &ResolveCheckRequest{
+			TupleKey:        tuple.NewTupleKey("document:1", "viewer", "user:maria"),
+			RequestMetadata: NewCheckRequestMetadata(),
+		}
+		requestAtDepthLimit.GetRequestMetadata().Depth = depthLimit
+
+		computedEditor := &openfgav1.Userset{
+			Userset: &openfgav1.Userset_ComputedUserset{
+				ComputedUserset: &openfgav1.ObjectRelation{Relation: "editor"},
+			},
+		}
+
+		resp, err := checker.checkComputedUserset(ctx, requestAtDepthLimit, computedEditor)(ctx)
+
+		require.NoError(t, err)
+		require.False(t, resp.GetAllowed())
+	})
+}

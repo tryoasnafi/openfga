@@ -84,6 +84,18 @@ func (c *LocalChecker) defaultUserset(_ context.Context, req *ResolveCheckReques
 	}
 }
 
+// canReach reports whether the model has a path from tk's user to tk's object#relation.
+// Without a typesystem, or on error, it returns true so the child request runs and reports
+// the problem as before.
+func canReach(ctx context.Context, tk *openfgav1.TupleKey) bool {
+	typesys, ok := typesystem.TypesystemFromContext(ctx)
+	if !ok {
+		return true
+	}
+	reachable, err := typesys.PathExists(tk.GetUser(), tk.GetRelation(), tuple.GetType(tk.GetObject()))
+	return reachable || err != nil
+}
+
 // prepareChildRequest creates a clone of the parent request and updates its fields
 // to create a child request for dispatching.
 func (c *LocalChecker) prepareChildRequest(parentReq *ResolveCheckRequest, tk *openfgav1.TupleKey, strategy string) *ResolveCheckRequest {
@@ -274,6 +286,11 @@ func (c *LocalChecker) processDispatches(ctx context.Context, limit int, dispatc
 							outcomes,
 						)
 						return
+					}
+					// Without a path in the model from its user to its object#relation, the child
+					// would return false at its first step, so do not schedule it.
+					if !canReach(ctx, msg.dispatchParams.tk) {
+						continue
 					}
 					// Increment dispatch counter in the main thread before dispatching
 					msg.dispatchParams.parentReq.GetRequestMetadata().DispatchCounter.Add(1)
